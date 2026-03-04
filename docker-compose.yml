@@ -1,0 +1,66 @@
+version: '3.8'
+
+services:
+  # 1. Redis
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 2. Django приложение
+  django:
+    build: .
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py shell -c 'from django.contrib.auth.models import User; User.objects.create_superuser(\"admin\", \"admin@admin.com\", \"admin\")' 2>/dev/null || true &&
+             python manage.py runserver 0.0.0.0:8000"
+
+    volumes:
+      - .:/app 
+      - sqlite_data:/app/db
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - DJANGO_SETTINGS_MODULE=cbr.settings
+      - REDIS_URL=redis://redis:6379/0
+
+  # 3. Celery Worker
+  celery_worker:
+    build: .
+    command: celery -A cbr worker --loglevel=info
+    volumes:
+      - .:/app 
+    depends_on:
+      - redis
+      - django
+    environment:
+      - DJANGO_SETTINGS_MODULE=cbr.settings
+      - REDIS_URL=redis://redis:6379/0
+
+  # 4. Celery Beat
+  celery_beat:
+    build: .
+    command: celery -A cbr beat --loglevel=info
+    volumes:
+      - .:/app
+    depends_on:
+      - redis
+      - django
+    environment:
+      - DJANGO_SETTINGS_MODULE=cbr.settings
+      - REDIS_URL=redis://redis:6379/0
+
+volumes:
+  sqlite_data:
+  redis_data:
